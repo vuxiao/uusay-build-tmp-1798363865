@@ -1,0 +1,30 @@
+name: IPA
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decrypt source
+        env:
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
+        run: |
+          set -euo pipefail
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in source.tar.gz.enc -out /tmp/source.tar.gz -pass env:BUILD_KEY
+          mkdir -p src && tar -xzf /tmp/source.tar.gz -C src && rm -f /tmp/source.tar.gz
+      - name: Build IPA
+        working-directory: src
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+          xcodebuild -project UUSAY.xcodeproj -scheme UUSAY -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build | tail -15
+          rm -rf /tmp/Payload && mkdir -p /tmp/Payload
+          cp -R build/Build/Products/Release-iphoneos/UUSAY.app /tmp/Payload/
+          cd /tmp && zip -qry UUSAY.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uusay-ipa
+          path: /tmp/UUSAY.ipa
+          if-no-files-found: error
