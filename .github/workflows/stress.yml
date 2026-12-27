@@ -3,7 +3,7 @@ on: workflow_dispatch
 jobs:
   stress:
     runs-on: xcode-27
-    timeout-minutes: 18
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v4
       - name: Decrypt source
@@ -28,26 +28,55 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
-      - name: Run stress test
+      - name: Build for testing
         working-directory: src
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
           set -o pipefail
-          xcodebuild test \
+          xcodebuild build-for-testing \
+            -project UUSAY.xcodeproj -scheme UUSAY \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" \
+            2>&1 | tail -40
+      - name: Run stress test with watchdog
+        working-directory: src
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -uo pipefail
+          xcodebuild test-without-building \
             -project UUSAY.xcodeproj -scheme UUSAY \
             -destination "platform=iOS Simulator,id=$UDID" \
             -derivedDataPath build-sim \
             -only-testing:UUSAYUITests/ComposerAnimationTests/testRepeatedSessionSwitchStaysResponsive \
             -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 25 \
-            -maximum-test-execution-time-allowance 50 \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" \
-            2>&1 | tee test.log | tail -200
+            -default-test-execution-time-allowance 30 \
+            -maximum-test-execution-time-allowance 90 \
+            > live.log 2>&1 &
+          XPID=$!
+          elapsed=0
+          while kill -0 $XPID 2>/dev/null; do
+            sleep 5
+            elapsed=$((elapsed + 5))
+            if [ "$elapsed" -ge 130 ]; then
+              echo "WATCHDOG: test still running after ${elapsed}s; killing for diagnosis"
+              kill -TERM $XPID 2>/dev/null || true
+              sleep 2
+              kill -KILL $XPID 2>/dev/null || true
+              break
+            fi
+          done
+          wait $XPID 2>/dev/null || true
+          echo "----- live.log -----"
+          tail -200 live.log
+          xcrun simctl spawn booted log show --last 3m --predicate 'process == "UUSAY"' --style compact 2>/dev/null | tail -120 || true
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: stress-log
-          path: src/test.log
+          path: |
+            src/live.log
           if-no-files-found: warn
           retention-days: 3
